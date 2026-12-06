@@ -57,6 +57,7 @@ class Stub:
         self.add_status = 200
         self.auth = []
         self.verify_status = 200
+        self.verify_body = None
 
 
 def handler_factory(stub: Stub):
@@ -101,7 +102,8 @@ def handler_factory(stub: Stub):
                 return self._send({"results": [{"id": "a", "content": "alpha"}], "count": 1})
             if self.path == "/mesh/ledger/verify":
                 ok = stub.verify_status == 200
-                body = dict(VERIFY_OK) if ok else {"ok": False, "summary": "chain break"}
+                body = (dict(VERIFY_OK) if ok
+                        else dict(stub.verify_body or {"ok": False, "summary": "chain break"}))
                 return self._send(body, stub.verify_status)
             if self.path == "/mesh/ledger/provenance":
                 return self._send({"witnessed": True, "events": [{"op": "add"}]})
@@ -178,6 +180,23 @@ class RemoteBackendTests(unittest.TestCase):
         rep = mesh.verify_memory()
         self.assertFalse(rep.ok)
         self.assertIn("chain break", rep.summary())
+
+    def test_verify_409_keeps_the_servers_failure_kind(self):
+        # The live service returns a FAILED verdict with HTTP 409 and the whole
+        # report in the body. Flattening that to a summary made the tool print
+        # "FAILED () - a check this build does not know failed", so a coverage
+        # race during a DREAM cycle was indistinguishable from a chain break.
+        self.stub.verify_status = 409
+        self.stub.verify_body = {"ok": False, "kind": "coverage", "broken_at": 7,
+                                 "reason": "5 live memories have no witness",
+                                 "summary": "ledger FAILED (coverage) at entry #7"}
+        mesh = remote.RemoteMesh(self.url, token=TOKEN)
+        rep = mesh.verify_memory()
+        self.assertFalse(rep.ok)
+        self.assertEqual(rep.kind, "coverage")
+        self.assertEqual(rep.broken_at, 7)
+        self.assertIn("no witness", rep.reason)
+        self.assertIn("coverage", rep.summary())
 
     def test_unreachable_write_spools_then_replays(self):
         # port 1 is refused, so this is a real unreachable service

@@ -338,8 +338,27 @@ class RemoteMesh:
             return VerifyReport(self._call("/mesh/ledger/verify", {"deep": bool(deep)},
                                            timeout=max(self.timeout, VERIFY_TIMEOUT)))
         except RemoteError as exc:
-            if "HTTP 409" in str(exc):
-                return VerifyReport({"ok": False, "summary": str(exc)[:300]})
+            msg = str(exc)
+            if "HTTP 409" in msg:
+                # The service answers a FAILED verdict with HTTP 409, and the body
+                # is the full report (kind / reason / broken_at). Flattening it to
+                # a summary string threw that away, so the tool rendered
+                # "FAILED () — a check this build does not know failed" and the
+                # operator could not tell a real break from a scan that raced a
+                # write. Keep the verdict the server computed.
+                body = msg.split(": ", 1)[1] if ": " in msg else ""
+                try:
+                    payload = json.loads(body)
+                except (ValueError, TypeError):
+                    payload = {}
+                if not isinstance(payload, dict) or not payload:
+                    payload = {"ok": False, "summary": msg[:300]}
+                payload.setdefault("ok", False)
+                if not payload.get("kind"):
+                    payload["kind"] = "verdict"
+                if not payload.get("reason"):
+                    payload["reason"] = str(payload.get("summary") or msg)[:300]
+                return VerifyReport(payload)
             raise
 
     def provenance_of(self, node_id: str) -> dict:
